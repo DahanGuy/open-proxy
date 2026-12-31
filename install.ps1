@@ -1,11 +1,11 @@
 # Zen Proxy installer for Windows (PowerShell)
 # Usage (run in PowerShell):
-#   irm https://raw.githubusercontent.com/12errh/zen-proxy/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/DahanGuy/open-proxy/main/install.ps1 | iex
 #   # or, from a local checkout:
-#   powershell -ExecutionPolicy Bypass -File install.ps1 -LocalSrc C:\path\to\zen-proxy
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -LocalSrc C:\path\to\open-proxy
 #
 # Env options:
-#   ZEN_PROXY_REPO   GitHub "owner/repo" (default: 12errh/zen-proxy)
+#   ZEN_PROXY_REPO   GitHub "owner/repo" (default: DahanGuy/open-proxy)
 #   ZEN_PROXY_DIR    install directory (default: $HOME\.zen-proxy)
 #   ZEN_PROXY_PORT   default port (default: 8787)
 
@@ -15,7 +15,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Repo = $env:ZEN_PROXY_REPO
-if (-not $Repo) { $Repo = "12errh/zen-proxy" }
+if (-not $Repo) { $Repo = "DahanGuy/open-proxy" }
 $InstallDir = $env:ZEN_PROXY_DIR
 if (-not $InstallDir) { $InstallDir = Join-Path $HOME ".zen-proxy" }
 $Port = $env:ZEN_PROXY_PORT
@@ -77,19 +77,30 @@ if (-not (Test-Path $ConfigPath)) {
 
 $Script = Join-Path $InstallDir "zen-proxy.ps1"
 Set-Content -Path $Script -Value @"
-# Zen Proxy launcher
-node "$InstallDir\zen-proxy.mjs" `$args
+# Open Proxy launcher (Bun preferred for the WARP egress path)
+if (Get-Command bun -ErrorAction SilentlyContinue) {
+  bun "$InstallDir\zen-proxy.mjs" `$args
+} else {
+  node "$InstallDir\zen-proxy.mjs" `$args
+}
 "@
+Copy-Item $Script (Join-Path $InstallDir "open-proxy.ps1") -Force
 
-# Put `zen-proxy` and `zen-claude` on PATH so Windows gets the same two-command
-# experience as Linux and macOS, instead of a long powershell -File invocation.
+# Put `open-proxy`/`zen-proxy` and `zen-claude` on PATH so Windows gets the same
+# two-command experience as Linux and macOS, instead of a long powershell -File invocation.
 $BinDir = Join-Path $HOME ".local\bin"
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
 Set-Content -Path (Join-Path $BinDir "zen-proxy.cmd") -Value @"
 @echo off
-node "$InstallDir\zen-proxy.mjs" %*
+where bun >nul 2>nul
+if %errorlevel%==0 (
+  bun "$InstallDir\zen-proxy.mjs" %*
+) else (
+  node "$InstallDir\zen-proxy.mjs" %*
+)
 "@
+Copy-Item (Join-Path $BinDir "zen-proxy.cmd") (Join-Path $BinDir "open-proxy.cmd") -Force
 
 foreach ($shim in @("claude-zen.ps1", "claude-zen.cmd")) {
     $src = Join-Path $InstallDir "bin\$shim"
@@ -111,7 +122,7 @@ Info ""
 Info "  zen-proxy installed!"
 Info "  Dashboard: http://127.0.0.1:$Port"
 Info ""
-Info "  Run it:   zen-proxy"
+Info "  Run it:   open-proxy        (zen-proxy alias also installed)"
 Info "  Or:       powershell -ExecutionPolicy Bypass -File `"$Script`""
 Info ""
 if (Get-Command claude -ErrorAction SilentlyContinue) {

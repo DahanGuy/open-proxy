@@ -1,15 +1,27 @@
 {
-  "name": "zen-proxy",
+  "name": "open-proxy",
   "version": "1.0.0",
-  "description": "Zero-dependency local proxy that unlocks opencode's Zen anonymous free models for any coding agent, over both the OpenAI and Anthropic APIs (Claude Code included)",
+  "description": "Isolated WARP-egress local proxy (fork of zen-proxy) that unlocks opencode's Zen anonymous free models for any coding agent over OpenAI and Anthropic APIs, with Bun-native TLS fingerprints and pre-stream retry failover",
   "type": "module",
   "main": "zen-proxy.mjs",
+  "homepage": "https://github.com/DahanGuy/open-proxy#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DahanGuy/open-proxy.git"
+  },
+  "bugs": {
+    "url": "https://github.com/DahanGuy/open-proxy/issues"
+  },
   "bin": {
+    "open-proxy": "zen-proxy.mjs",
     "zen-proxy": "zen-proxy.mjs"
   },
   "scripts": {
-    "start": "node zen-proxy.mjs",
-    "test": "node --test"
+    "start": "bun zen-proxy.mjs",
+    "start:node": "node zen-proxy.mjs",
+    "setup:warp": "bun scripts/setup-warp-pool.ts",
+    "test": "node --test test/zen-proxy.test.mjs test/wrapper.test.mjs",
+    "test:bun": "bun test --timeout 30000"
   },
   "engines": {
     "node": ">=18"

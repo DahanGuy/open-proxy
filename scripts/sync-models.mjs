@@ -102,7 +102,7 @@ async function main() {
   if (added.length) parts.push("", `added: ${added.join(", ")}`)
   if (removed.length) parts.push(`removed: ${removed.join(", ")}`)
   execFileSync("git", ["config", "user.email", "model-sync[bot]@users.noreply.github.com"], { cwd: ROOT })
-  execFileSync("git", ["config", "user.name", "zen-proxy model-sync bot"], { cwd: ROOT })
+  execFileSync("git", ["config", "user.name", "open-proxy model-sync bot"], { cwd: ROOT })
   execFileSync("git", ["commit", "-m", parts.join("\n")], { cwd: ROOT })
 
   const token = process.env.GITHUB_TOKEN

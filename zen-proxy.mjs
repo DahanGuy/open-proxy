@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url"
 // loaded lazily (auto-capture is optional); these helpers keep startup and the
 // offline UA fallback working even if only zen-proxy.mjs was copied.
 function findLocalOpencodeBinary() {
-  const explicit = ENV.ZEN_OPENCODE_BIN ?? ENV.OPENCODE_BIN
+  const explicit = ENV.OPEN_PROXY_OPENCODE_BIN ?? ENV.ZEN_OPENCODE_BIN ?? ENV.OPENCODE_BIN
   if (explicit) {
     if (path.isAbsolute(explicit) || explicit.includes(path.sep)) {
       try {
@@ -85,7 +85,7 @@ function loadCaptureModule() {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-const CONFIG_PATH = process.env.ZEN_PROXY_CONFIG || path.join(__dirname, "zen-proxy.json")
+const CONFIG_PATH = process.env.OPEN_PROXY_CONFIG || process.env.ZEN_PROXY_CONFIG || path.join(__dirname, "zen-proxy.json")
 const UI_PATH = path.join(__dirname, "public", "index.html")
 const ENV = process.env
 
@@ -94,7 +94,7 @@ const ENV = process.env
 const SHIPPED_TOOLS_PATH = path.join(__dirname, "agent-tools.json")
 const SHIPPED_PREAMBLE_PATH = path.join(__dirname, "agent-preamble.txt")
 const SHIPPED_CAPTURE_PATH = path.join(__dirname, "agent-capture.json")
-const CACHE_DIR = process.env.ZEN_PROXY_CACHE_DIR || path.join(path.dirname(CONFIG_PATH), ".zen-proxy-cache")
+const CACHE_DIR = process.env.OPEN_PROXY_CACHE_DIR || process.env.ZEN_PROXY_CACHE_DIR || path.join(path.dirname(CONFIG_PATH), ".zen-proxy-cache")
 const CACHED_TOOLS_PATH = path.join(CACHE_DIR, "agent-tools.json")
 const CACHED_PREAMBLE_PATH = path.join(CACHE_DIR, "agent-preamble.txt")
 const CACHED_CAPTURE_PATH = path.join(CACHE_DIR, "capture.json")
@@ -132,7 +132,7 @@ function normalizeUpstream(v) {
 // a fresh install always starts on the current list without touching this file.
 // Baked in as a last resort so the proxy still runs if models.json is missing
 // (an older checkout, or a partial install).
-const MODELS_PATH = process.env.ZEN_PROXY_MODELS || path.join(__dirname, "models.json")
+const MODELS_PATH = process.env.OPEN_PROXY_MODELS || process.env.ZEN_PROXY_MODELS || path.join(__dirname, "models.json")
 const BAKED_MODELS = [
   "space-bunny-free",
   "mimo-v2.6-flash-free",
@@ -390,7 +390,7 @@ function envJson(name, dflt) {
   try {
     return JSON.parse(raw)
   } catch (err) {
-    console.error(`zen-proxy: ${name} is not valid JSON (${err.message}); using the default`)
+    console.error(`open-proxy: ${name} is not valid JSON (${err.message}); using the default`)
     return dflt
   }
 }
@@ -498,6 +498,15 @@ const DEFAULT_CONFIG = {
   cacheMs: envNum("CACHE_MS", 30000),
   autoSync: ENV.AUTO_SYNC !== "0",
   autoSyncIntervalMs: envNum("AUTO_SYNC_MS", 3600000),
+  // Isolated WARP egress pool (wireproxy SOCKS5/HTTP CONNECT endpoints).
+  // Empty warpProxies = auto-discover *.toml configs from warpPoolDir, or fall
+  // back to a direct upstream fetch when no workers are configured.
+  warpProxies: ENV.WARP_PROXIES ?? ENV.OPEN_PROXY_WARP_PROXIES ?? "",
+  warpPoolDir: ENV.WARP_POOL_DIR ?? ENV.WIREPROXY_CONFIG_DIR ?? ENV.OPEN_PROXY_WIREPROXY_DIR ?? "",
+  maxRetries: envNum("MAX_RETRIES", 3),
+  warpCooldown429Ms: envNum("WARP_COOLDOWN_429_MS", 90_000),
+  warpCooldown403Ms: envNum("WARP_COOLDOWN_403_MS", 30_000),
+  warpRotateCmd: ENV.WARP_ROTATE_CMD ?? "",
 }
 
 // True when the user's own config carries an explicit model list. While it is
@@ -573,8 +582,8 @@ function loadConfig() {
   } catch (err) {
     fallbackModelsPinned = false
     if (err?.code !== "ENOENT") {
-      console.error(`zen-proxy: cannot read ${CONFIG_PATH}: ${err.message}`)
-      console.error("zen-proxy: running on defaults; fix or delete the file to silence this")
+      console.error(`open-proxy: cannot read ${CONFIG_PATH}: ${err.message}`)
+      console.error("open-proxy: running on defaults; fix or delete the file to silence this")
     }
     const merged = { ...DEFAULT_CONFIG, fallbackModels: loadShippedModels() }
     if (!ENV.ZEN_UA && isManagedOpencodeUa(merged.ua)) {
@@ -648,6 +657,154 @@ function saveConfig(next) {
   writeConfigFile(forDisk)
   config = merged
   return merged
+}
+
+// ---- isolated WARP egress pool ---------------------------------------------
+// Worker configs are loaded from src/egress-pool.ts (TypeScript, Bun executes
+// it natively). The imports are dynamic so zen-proxy.mjs still loads under
+// plain Node 18+ when no WARP pool is configured, keeping the Node/BYOK path
+// and the existing test suite working.
+const egressState = {
+  pool: null,
+  module: null,
+  loading: null,
+  initialized: false,
+  key: "",
+}
+
+function egressConfigKey() {
+  return JSON.stringify([
+    config.warpProxies,
+    config.warpPoolDir,
+    config.maxRetries,
+    config.warpCooldown429Ms,
+    config.warpCooldown403Ms,
+    config.warpRotateCmd,
+  ])
+}
+
+function egressPoolDir() {
+  return config.warpPoolDir || path.join(__dirname, "warp-pool")
+}
+
+function dirHasWireproxyConfigs(dir) {
+  try {
+    return fs
+      .readdirSync(dir)
+      .some((name) => /\.(toml|conf)$/i.test(name) && /wireproxy|warp|worker/i.test(name))
+  } catch {
+    return false
+  }
+}
+
+async function rotateEgressWorker(worker) {
+  const cmd = String(config.warpRotateCmd || "").trim()
+  if (!cmd) {
+    log(`egress: worker ${worker.id} idle after 429 — no WARP_ROTATE_CMD configured; cooldown only`)
+    return
+  }
+  log(`egress: rotating idle worker ${worker.id} via WARP_ROTATE_CMD…`)
+  await new Promise((resolve, reject) => {
+    execFile(
+      cmd,
+      [],
+      {
+        shell: true,
+        env: {
+          ...process.env,
+          WIREPROXY_CONFIG: worker.configPath ?? "",
+          WARP_WORKER_ID: worker.id,
+          WARP_PROXY_URL: worker.proxyUrl,
+        },
+        timeout: 60_000,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          reject(new Error(`${err.message}${stderr ? `: ${String(stderr).trim()}` : ""}`))
+          return
+        }
+        if (stdout) log(`egress: rotate ${worker.id}: ${String(stdout).trim().split("\n").slice(-1)[0]}`)
+        resolve()
+      },
+    )
+  })
+}
+
+async function initEgressPool(force = false) {
+  const key = egressConfigKey()
+  if (!force && egressState.initialized && egressState.key === key) return egressState.pool
+  egressState.key = key
+  const configured = String(config.warpProxies || "").trim()
+  const poolDir = egressPoolDir()
+  // With neither a WARP_PROXIES value nor generated wireproxy TOMLs there is
+  // nothing to initialize: direct fetch remains the default.
+  if (!configured && !dirHasWireproxyConfigs(poolDir)) {
+    egressState.pool = null
+    egressState.module = null
+    return null
+  }
+  try {
+    const [poolMod, proxyMod] = await Promise.all([
+      import(new URL("./src/egress-pool.ts", import.meta.url).href),
+      import(new URL("./src/proxy.ts", import.meta.url).href),
+    ])
+    const pool = new poolMod.EgressPool({
+      ...(configured ? { proxies: configured } : {}),
+      configDir: poolDir,
+      cooldown429Ms: config.warpCooldown429Ms,
+      cooldown403Ms: config.warpCooldown403Ms,
+      rotateWorker: (worker) => rotateEgressWorker(worker),
+      captureSignature: () => captureSignature(),
+      log: (message) => log(message),
+    })
+    egressState.pool = pool
+    egressState.module = proxyMod
+    proxyMod.setDefaultEgressPool(pool)
+    log(`egress: ${pool.workers.length} isolated WARP worker(s) configured`)
+    return pool
+  } catch (err) {
+    // Node 18/20 cannot import the .ts pool modules. Keep serving directly
+    // instead of failing startup; Bun (the supported WARP runtime) loads them.
+    egressState.pool = null
+    egressState.module = null
+    log(`egress: WARP pool unavailable (${err?.message?.split("\n")[0] ?? err}); using direct fetch`)
+    return null
+  }
+}
+
+async function ensureEgressReady(force = false) {
+  const key = egressConfigKey()
+  if (!force && egressState.initialized && egressState.key === key) return egressState.pool
+  if (!force && egressState.loading && egressState.key === key) return egressState.loading
+  const p = initEgressPool(force)
+  egressState.loading = p
+  try {
+    const pool = await p
+    egressState.pool = pool
+    egressState.initialized = true
+    return pool
+  } finally {
+    if (egressState.loading === p) egressState.loading = null
+  }
+}
+
+function getEgressPool() {
+  return egressState.pool
+}
+
+async function upstreamFetch(url, init = {}) {
+  await ensureEgressReady()
+  const pool = egressState.pool
+  const mod = egressState.module
+  if (pool && mod) {
+    const options = {
+      pool,
+      maxRetries: config.maxRetries,
+      headersTimeoutMs: init?.headersTimeoutMs ?? init?.timeoutMs ?? config.timeoutMs,
+    }
+    return mod.upstreamFetch(url, init, options)
+  }
+  return fetch(url, init)
 }
 
 function maskKey(k) {
@@ -1883,7 +2040,7 @@ async function handleMessages(req, res) {
       let upstreamRes
       const wall = isStream ? headersWall() : null
       try {
-        upstreamRes = await fetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
+        upstreamRes = await upstreamFetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
           method: "POST",
           headers: zenHeaders(req, auth),
           body: JSON.stringify(payload),
@@ -2137,7 +2294,7 @@ async function handleChat(req, res, responsesRoute = false) {
       let upstreamRes
       const wall = isStream ? headersWall() : null
       try {
-        upstreamRes = await fetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
+        upstreamRes = await upstreamFetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
           method: "POST",
           headers: zenHeaders(req, auth),
           body: JSON.stringify(payload),
@@ -3132,7 +3289,7 @@ async function probeModel(id, auth) {
     headers["x-session-id"] = session
   }
   if (config.tracing) for (const [k, v] of Object.entries(traceHeaders())) headers[k] = v
-  const r = await fetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
+  const r = await upstreamFetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
     method: "POST",
     headers,
     body: JSON.stringify(agentProbePayload(id, format)),
@@ -3460,6 +3617,8 @@ function relayChatAsResponsesStream(req, res, upstreamRes, requested, strip = fa
         evt("error", { error: { type: "api_error", message: err?.message ?? "upstream stream ended mid-reply" } })
       }
       res.end()
+    } finally {
+      cleanup()
     }
   }
   return pump()
@@ -3628,7 +3787,7 @@ async function fetchModels() {
   if (modelsFetching) return modelsFetching
   modelsFetching = (async () => {
     try {
-      const res = await fetch(`${MODEL_LIST_BASE}/models`, {
+      const res = await upstreamFetch(`${MODEL_LIST_BASE}/models`, {
         headers: { "user-agent": currentUa() },
         signal: AbortSignal.timeout(15_000),
       })
@@ -3667,7 +3826,7 @@ async function syncModels() {
   syncState.at = Date.now()
   const start = Date.now()
   try {
-    const res = await fetch(`${MODEL_LIST_BASE}/models`, {
+    const res = await upstreamFetch(`${MODEL_LIST_BASE}/models`, {
       headers: { "user-agent": currentUa() },
       signal: AbortSignal.timeout(15_000),
     })
@@ -3961,6 +4120,37 @@ async function refreshOpencodeArtifacts(force = false) {
   return opencodeRefreshInFlight
 }
 
+// Refresh identity/signature inputs after two distinct egress workers returned
+// 403 FreeTierError consecutively: current UA (headers), system preamble and
+// tool manifest (capture-opencode.mjs). Serialized so concurrent 403s don't
+// launch parallel captures of the same CLI binary.
+let signatureCaptureInFlight = null
+async function captureSignature() {
+  if (signatureCaptureInFlight) return signatureCaptureInFlight
+  signatureCaptureInFlight = (async () => {
+    log("signature: two egress workers hit 403 — refreshing headers, preamble and tool schemas…")
+    const out = { ua: "", artifacts: false }
+    try {
+      out.ua = await refreshUA(true)
+    } catch (err) {
+      log(`signature: UA refresh failed — ${err?.message ?? err}`)
+    }
+    try {
+      out.artifacts = await refreshOpencodeArtifacts(true)
+    } catch (err) {
+      log(`signature: artifact refresh failed — ${err?.message ?? err}`)
+    }
+    // Drop in-memory copies even when no local binary exists, so the next
+    // request re-reads any files updated out of band.
+    agentPreambleCache = null
+    agentToolsCache = null
+    return out
+  })().finally(() => {
+    signatureCaptureInFlight = null
+  })
+  return signatureCaptureInFlight
+}
+
 let uaTimer = null
 function scheduleUA() {
   if (uaTimer) clearTimeout(uaTimer)
@@ -4198,7 +4388,7 @@ async function handleTest(req, res) {
         ? `Bearer ${body.zenKey.trim()}`
         : (authForUpstream(req) ?? "Bearer public")
     const format = modelFormat(model)
-    const upstreamRes = await fetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
+    const upstreamRes = await upstreamFetch(`${config.upstream}${format === "responses" ? "/responses" : "/chat/completions"}`, {
       method: "POST",
       headers: (() => {
         const h = {
@@ -4298,6 +4488,39 @@ async function handleCountTokens(req, res) {
   return json(res, 200, { input_tokens })
 }
 
+async function handleHealthEgress(req, res) {
+  if (req.method === "HEAD") return res.end()
+  const pool = await ensureEgressReady()
+  if (!pool) {
+    return json(res, 200, { ok: true, enabled: false, workers: [], note: "no WARP egress workers configured" })
+  }
+  let refresh = false
+  try {
+    const u = new URL(req.url || "/health/egress", "http://localhost")
+    refresh = u.searchParams.get("refresh") === "1" || u.searchParams.get("refresh") === "true"
+  } catch {}
+  let workers
+  try {
+    workers = await pool.probeAllExits({ force: refresh })
+  } catch {
+    workers = pool.getStatus()
+  }
+  const now = Date.now()
+  const healthy = workers.filter((w) => w.available).length
+  return json(res, 200, {
+    ok: workers.length === 0 || healthy > 0,
+    enabled: true,
+    workers,
+    pool: {
+      size: workers.length,
+      healthy,
+      activeStreams: workers.reduce((sum, w) => sum + (Number(w.activeStreams) || 0), 0),
+      cooldown: workers.filter((w) => !w.available).length,
+    },
+    at: now,
+  })
+}
+
 async function router(req, res) {
   const url = new URL(req.url, `http://${req.headers.host ?? "localhost"}`)
   // One trailing slash is tolerated on every route: SDKs and base URLs
@@ -4338,6 +4561,9 @@ async function router(req, res) {
     // only the status line; a HEAD reply carries no body by definition.
     if (req.method === "HEAD") return res.end()
     return json(res, 200, { ok: cache.at ? cache.ok : null, upstream: config.upstream, sync: syncState.at ? { at: syncState.at, ok: syncState.ok } : null })
+  }
+  if ((req.method === "GET" || req.method === "HEAD") && p === "/health/egress") {
+    return handleHealthEgress(req, res)
   }
 
   if (p.startsWith("/api/")) {
@@ -4434,7 +4660,7 @@ server.on("error", (err) => {
 
 if (isMain) {
   server.listen(config.port, config.host, () => {
-    log(`zen-proxy listening on http://${config.host}:${config.port}`)
+    log(`open-proxy listening on http://${config.host}:${config.port}`)
     log(`upstream ${config.upstream}  UA ${currentUa()}  default ${config.defaultModel || "(auto)"}`)
     log(`config file: ${CONFIG_PATH}  UI: /`)
     // The free-tier gate fingerprints the TLS/HTTP stack; since the v2 gateway
@@ -4449,6 +4675,7 @@ if (isMain) {
       log("   Bun instead:  bun zen-proxy.mjs   (see README)")
       log("")
     }
+    ensureEgressReady().catch(() => {})
     if (!fs.existsSync(CONFIG_PATH)) {
       try {
         // fallbackModels is deliberately left out: it comes from models.json, so
@@ -4538,8 +4765,14 @@ export {
   scheduleSync,
   refreshUA,
   refreshOpencodeArtifacts,
+  captureSignature,
   currentUa,
   scheduleUA,
+  upstreamFetch,
+  initEgressPool,
+  ensureEgressReady,
+  getEgressPool,
+  handleHealthEgress,
   parseRetryAfter,
   retryableUpstream,
   transientUpstream,

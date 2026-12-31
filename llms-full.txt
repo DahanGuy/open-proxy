@@ -1,8 +1,8 @@
-# zen-proxy — full documentation
+# open-proxy — full documentation
 
 > Everything from the project README, in one plain-markdown file for LLMs.
 
-Source: https://github.com/12errh/zen-proxy
+Source: https://github.com/DahanGuy/open-proxy
 
 ---
 
@@ -10,9 +10,9 @@ a local proxy that unlocks opencode's anonymous free models for any agent — ov
 
 anonymous free tier  ◦  no accounts  ◦  no keys  ◦  openai + anthropic compatible  ◦  claude code  ◦  100% local
 
-> **Zen Proxy** is a zero-dependency, locally-run proxy that unlocks opencode's Zen free tier **for any coding agent — not just opencode**. It speaks two wire formats: the OpenAI API, and the Anthropic Messages API so **Claude Code** can use the free models directly, tools included.
+> **Open Proxy** is a zero-dependency, locally-run proxy that unlocks opencode's Zen free tier **for any coding agent — not just opencode**. It speaks two wire formats: the OpenAI API, and the Anthropic Messages API so **Claude Code** can use the free models directly, tools included.
 >
-> opencode gives you free models like `mimo-v2.5-free`, `big-pickle`, and `nemotron` — but only to requests that look like they come from opencode itself: the right `User-Agent` **and** a complete session identity (`x-opencode-session` *and* `x-opencode-session-id`). Most agents force their own identity and get shut out with `400 MissingSessionID` or `403 FreeTierError` ("OpenCode's free tier can only be used from within OpenCode"). Zen Proxy quietly speaks for them: it injects the correct `User-Agent`, mints a stable per-client session+project pair (both halves rotated together every 30 minutes), forwards your real IP, and re-exposes everything as a standard `/v1/chat/completions` + `/v1/models` API.
+> opencode gives you free models like `mimo-v2.5-free`, `big-pickle`, and `nemotron` — but only to requests that look like they come from opencode itself: the right `User-Agent` **and** a complete session identity (`x-opencode-session` *and* `x-opencode-session-id`). Most agents force their own identity and get shut out with `400 MissingSessionID` or `403 FreeTierError` ("OpenCode's free tier can only be used from within OpenCode"). Open Proxy quietly speaks for them: it injects the correct `User-Agent`, mints a stable per-client session+project pair (both halves rotated together every 30 minutes), forwards your real IP, and re-exposes everything as a standard `/v1/chat/completions` + `/v1/models` API.
 >
 > The result: whatever tool you love — Cline, Roo Code, Continue, Aider, mimo, or a plain `curl` — can now ride opencode's free models with **zero accounts, zero API keys**, and zero config beyond a `baseURL`.
 
@@ -33,7 +33,7 @@ anonymous free tier  ◦  no accounts  ◦  no keys  ◦  openai + anthropic com
 
 opencode's free `-free` models (`big-pickle`, `glm-*-free`, `deepseek-*-free`, …) are only served to requests indistinguishable from the OpenCode CLI itself. Since OpenCode 2 the gate weighs much more than identity headers: the **TLS/HTTP stack** (the identical request streams 200 under Bun and gets `429 FreeUsageLimitError` under Node), the v2 base `https://opencode.ai/inference/openai/v1`, the v2 identity headers (`x-opencode-client`, `x-opencode-project`, `b3`/`traceparent`, session + affinity pairs), the **full harness system text** (a generic or truncated system prompt is refused however agent-shaped the request is), and OpenCode's own tool manifest (the bare `read` stub era is over). Any of these missing lands in a shared `429 FreeUsageLimitError` — with a `retry-after` window and zero personal usage — or a `403 FreeTierError`. Rapid model-hop bursts from one identity are blanket-refused; the same requests spaced ~0.4s pass.
 
-**zen-proxy** injects the correct `User-Agent` and a stable synthetic `x-opencode-session` / `x-opencode-session-id` pair per client, then re-exposes everything as a plain OpenAI API. No accounts, no API keys, no source patches.
+**open-proxy** injects the correct `User-Agent` and a stable synthetic `x-opencode-session` / `x-opencode-session-id` pair per client, then re-exposes everything as a plain OpenAI API. No accounts, no API keys, no source patches.
 
 > works with: **mimo cli**, **Cline**, **Roo Code**, **Continue**, **Aider**, opencode forks — anything that lets you set a `baseURL` + `apiKey`.
 
@@ -58,19 +58,19 @@ Requires **Node.js ≥ 18**.
 **Linux / macOS**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/12errh/zen-proxy/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/DahanGuy/open-proxy/main/install.sh | bash
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-irm https://raw.githubusercontent.com/12errh/zen-proxy/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/DahanGuy/open-proxy/main/install.ps1 | iex
 ```
 
 Or just clone and run — it's a single file, no `npm install`:
 
 ```bash
-git clone https://github.com/12errh/zen-proxy.git && cd zen-proxy
+git clone https://github.com/DahanGuy/open-proxy.git && cd open-proxy
 bun zen-proxy.mjs
 ```
 
@@ -79,7 +79,7 @@ bun zen-proxy.mjs
 ## usage
 
 ```bash
-bun zen-proxy.mjs            # or the installer's `zen-proxy` launcher
+bun zen-proxy.mjs            # or the installer's `open-proxy` launcher
 # dashboard → http://127.0.0.1:8787/
 ```
 
@@ -142,7 +142,7 @@ One command, on Linux, macOS and Windows alike:
 zen-claude
 ```
 
-It starts zen-proxy if it is not already running, waits for it to answer, registers every live free Zen model in Claude Code's `/model` picker, launches Claude Code against them, and stops the proxy again on exit. It deliberately does not `exec claude`; if it did, its exit trap would never fire and the auto-started proxy would be left running. `zen-claude "fix the failing test"` works too. If Claude Code is not installed it says so and prints the install command.
+It starts open-proxy if it is not already running, waits for it to answer, registers every live free Zen model in Claude Code's `/model` picker, launches Claude Code against them, and stops the proxy again on exit. It deliberately does not `exec claude`; if it did, its exit trap would never fire and the auto-started proxy would be left running. `zen-claude "fix the failing test"` works too. If Claude Code is not installed it says so and prints the install command.
 
 `bin/claude-zen` (bash) and `bin/claude-zen.ps1` (PowerShell, invoked through `claude-zen.cmd`) implement the same flow. Note the command is `zen-claude` while the script is `bin/claude-zen`; the installer links **both** names on posix (`~/.local/bin`) and copies both `.cmd` shims on Windows (`%USERPROFILE%\.local\bin`), adding that directory to the user PATH. Linking only the script's own basename was a real bug that shipped: it installed `claude-zen`, so `zen-claude` reported `command not found` after an otherwise successful install. There is now a test asserting the installer links the name the docs use.
 
@@ -150,7 +150,7 @@ Both use `--settings` rather than exported environment variables, because Claude
 
 `bin/make-settings.mjs` generates the settings: it reads the live model list from the proxy's `/v1/models` (falling back to `models.json`) and writes one `modelPicker` row per free model, each with `behavesAs` set to a model this Claude Code version already knows. `replaceBuiltInOptions` hides Claude Code's own lineup, whose models the proxy cannot serve.
 
-If `zen-claude` reports `command not found`, check the symlink exists before blaming PATH: `ls -l ~/.local/bin/zen-claude`. If it is missing, re-run the installer — an older one linked only `claude-zen`. If it exists but the shell cannot see it, the shell's PATH predates the install: `export PATH="$HOME/.local/bin:$PATH"`. The installer verifies both `zen-proxy` and `zen-claude` resolve and prints the exact fix when they do not.
+If `zen-claude` reports `command not found`, check the symlink exists before blaming PATH: `ls -l ~/.local/bin/zen-claude`. If it is missing, re-run the installer — an older one linked only `claude-zen`. If it exists but the shell cannot see it, the shell's PATH predates the install: `export PATH="$HOME/.local/bin:$PATH"`. The installer verifies both `open-proxy` and `zen-claude` resolve and prints the exact fix when they do not.
 
 ---
 
@@ -284,7 +284,7 @@ plus response headers `x-zen-served-by` and `x-zen-fallback: true`.
 
 ---
 
-zen-proxy · anonymous free tier · no accounts · no keys · 100% local
+open-proxy · anonymous free tier · no accounts · no keys · 100% local
 go make some noise.
 
 **MIT License**

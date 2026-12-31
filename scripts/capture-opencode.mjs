@@ -5,7 +5,7 @@
 // change between OpenCode releases. Instead of hand-maintaining snapshots, this
 // runs the installed `opencode` binary against a loopback mock upstream with an
 // isolated HOME/config, records the first agent-shaped request, and returns its
-// system prompt + tools. `zen-proxy` also imports this module to refresh its
+// system prompt + tools. `open-proxy` also imports this module to refresh its
 // cached artifacts automatically when the local OpenCode version changes.
 //
 // Usage:
@@ -186,7 +186,7 @@ export async function captureOpencodeArtifacts({
   if (!resolvedVersion) throw new Error(`could not read opencode version from ${bin}`)
   if (!model) throw new Error("no model to capture with")
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zen-proxy-opencode-"))
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "open-proxy-opencode-"))
   const dirs = {
     home: path.join(tmp, "home"),
     config: path.join(tmp, "config"),

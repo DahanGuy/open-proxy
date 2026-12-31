@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Zen Proxy installer for Linux & macOS
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/12errh/zen-proxy/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/DahanGuy/open-proxy/main/install.sh | bash
 #   # or, from a local checkout:
-#   bash install.sh --local /path/to/zen-proxy
+#   bash install.sh --local /path/to/open-proxy
 #
 # Env options:
-#   ZEN_PROXY_REPO   GitHub "owner/repo" (default: 12errh/zen-proxy)
+#   ZEN_PROXY_REPO   GitHub "owner/repo" (default: DahanGuy/open-proxy)
 #   ZEN_PROXY_DIR    install directory (default: ~/.zen-proxy)
 #   ZEN_PROXY_PORT   default port (default: 8787)
 
 set -euo pipefail
 
-REPO="${ZEN_PROXY_REPO:-12errh/zen-proxy}"
+REPO="${ZEN_PROXY_REPO:-DahanGuy/open-proxy}"
 INSTALL_DIR="${ZEN_PROXY_DIR:-$HOME/.zen-proxy}"
 PORT="${ZEN_PROXY_PORT:-8787}"
 LOCAL_SRC=""
@@ -118,11 +118,11 @@ fi
 exec node "$INSTALL_DIR/zen-proxy.mjs" "\$@"
 EOF
 chmod +x "$INSTALL_DIR/zen-proxy"
+ln -sf "$INSTALL_DIR/zen-proxy" "$INSTALL_DIR/open-proxy"
 
-ln -sf "$INSTALL_DIR/zen-proxy" "$HOME/.local/bin/zen-proxy" 2>/dev/null || {
-  mkdir -p "$HOME/.local/bin"
-  ln -sf "$INSTALL_DIR/zen-proxy" "$HOME/.local/bin/zen-proxy"
-}
+mkdir -p "$HOME/.local/bin"
+ln -sf "$INSTALL_DIR/zen-proxy" "$HOME/.local/bin/zen-proxy"
+ln -sf "$INSTALL_DIR/zen-proxy" "$HOME/.local/bin/open-proxy"
 
 # zen-claude: launch Claude Code already pointed at this proxy, one command.
 # It has to pass --settings because Claude Code reads env from
@@ -137,10 +137,10 @@ if [ -f "$INSTALL_DIR/bin/claude-zen" ]; then
 fi
 
 info ""
-info "✓ zen-proxy installed!"
+info "zen-proxy installed (open-proxy alias also available)!"
 info "  Dashboard: http://127.0.0.1:$PORT"
 info ""
-info "Run it:            zen-proxy"
+info "Run it:            open-proxy   (or zen-proxy)"
 info "Or add PATH:       export PATH=\"\$HOME/.local/bin:\$PATH\""
 info ""
 # Verify the commands actually resolve. A shell that was already open before the
@@ -148,7 +148,7 @@ info ""
 # "zen-claude: command not found" straight after a successful install - say so
 # here instead of leaving them to guess.
 PATH_OK=1
-for cmd in zen-proxy zen-claude; do
+for cmd in open-proxy zen-proxy zen-claude; do
   if command -v "$cmd" >/dev/null 2>&1; then
     info "  $cmd is ready"
   else

@@ -4,7 +4,7 @@ import fs from "node:fs"
 import http from "node:http"
 import os from "node:os"
 import path from "node:path"
-import { execFile, execFileSync } from "node:child_process"
+import { execFile, execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { createHash } from "node:crypto"
@@ -32,6 +32,16 @@ delete process.env.TIMEOUT_MS
 delete process.env.CACHE_MS
 delete process.env.AUTO_SYNC
 delete process.env.AUTO_SYNC_MS
+// Keep unit tests on the direct-fetch path even when the developer has a live
+// warp-pool/ directory checked out locally. The egress pool has its own tests.
+delete process.env.WARP_PROXIES
+delete process.env.OPEN_PROXY_WARP_PROXIES
+delete process.env.WARP_PROXY_URLS
+delete process.env.EGRESS_PROXIES
+delete process.env.WARP_POOL_SIZE
+delete process.env.WARP_WORKERS
+delete process.env.WARP_PROXY_COUNT
+process.env.WARP_POOL_DIR = path.join(tmpDir, "empty-warp-pool")
 
 const zp = await import("../zen-proxy.mjs")
 const originalFetch = globalThis.fetch
@@ -48,6 +58,32 @@ const manifestNames = () => zp.loadAgentTools().map((t) => t.function.name)
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url))
 // Git Bash (Windows) mangles backslash paths; forward slashes work everywhere
 const toPosix = (p) => p.replace(/\\/g, "/")
+
+// Find a bash that can actually run install.sh on this host. On Windows the
+// first `bash` on PATH can be WSL's launcher (which has no node/curl on its
+// PATH); prefer Git Bash when it is installed so the shell installer tests run
+// against a POSIX environment that has the same tools the script requires.
+function findUsableBash() {
+  const candidates = []
+  if (isWindows) {
+    const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA].filter(Boolean)
+    for (const root of roots) {
+      candidates.push(path.join(root, "Git", "bin", "bash.exe"), path.join(root, "Git", "usr", "bin", "bash.exe"))
+      candidates.push(path.join(root, "Programs", "Git", "bin", "bash.exe"))
+    }
+    candidates.push("bash")
+  } else {
+    candidates.push("bash")
+  }
+  for (const bash of candidates) {
+    try {
+      const r = spawnSync(bash, ["-c", "command -v node >/dev/null 2>&1 && command -v curl >/dev/null 2>&1"], { stdio: "ignore" })
+      if (r.status === 0) return bash
+    } catch {}
+  }
+  return null
+}
+const BASH = findUsableBash()
 
 // ---- harness ----
 
@@ -1767,6 +1803,9 @@ describe("handleChat", () => {
   })
 
   test("all candidates 429 → final 429 with last upstream error", async () => {
+    // Walk the full chain without sleeping the shipped 500ms/1s retry backoff
+    // between every attempt: this exercises status handling, not wall time.
+    zp.saveConfig({ retryBackoffMs: 1 })
     const err429 = () => jsonResponse({ error: { message: "FreeUsageLimitError" } }, 429)
     globalThis.fetch = routeFetch([
       ["/chat/completions", err429],
@@ -1829,6 +1868,7 @@ describe("handleChat", () => {
   })
 
   test("upstream network failure → 502, no hang", async () => {
+    zp.saveConfig({ retryBackoffMs: 1 })
     const boom = () => {
       throw new Error("ECONNREFUSED")
     }
@@ -2447,15 +2487,20 @@ describe("stream timeout", () => {
   test("the headers wall aborts a stream whose upstream never answers, honestly", async () => {
     const m = zp.config.fallbackModels[0]
     // The old stream path passed `req.signal` (undefined on node and current
-    // bun) — nothing could abort a pending upstream fetch, so a dead upstream
+    // bun) - nothing could abort a pending upstream fetch, so a dead upstream
     // hung the caller's connection forever. The headers wall is the fix.
+    // Keep the fallback walk fast: each attempt waits out the 50ms wall.
+    zp.saveConfig({ retryBackoffMs: 1, retriesPerModel: 0 })
     // The stub mirrors undici: it rejects when its signal aborts.
     globalThis.fetch = (_url, opts) => {
       return new Promise((_, reject) => {
         opts.signal?.addEventListener("abort", () => reject(opts.signal.reason), { once: true })
       })
     }
-    zp.saveConfig({ timeoutMs: 50 })
+    // One wall per candidate is enough to test the timeout itself; the full
+    // default fallback chain with retries would spend ~1.5s just waiting on
+    // 50ms header walls.
+    zp.saveConfig({ timeoutMs: 50, retriesPerModel: 0, retryBackoffMs: 1 })
     const req = mockReq({ _body: JSON.stringify({ model: m, messages: [], stream: true }) })
     const res = mockRes()
     await zp.handleChat(req, res)
@@ -3367,7 +3412,7 @@ describe("free tier gate on the chat path", () => {
   })
 })
 
-describe("install.sh config preservation", () => {
+describe("install.sh config preservation", { skip: !BASH && "no bash with node and curl on PATH" }, () => {
   function runInstall(tmp, destPort) {
     const env = {
       ...process.env,
@@ -3376,7 +3421,7 @@ describe("install.sh config preservation", () => {
       ZEN_PROXY_PORT: String(destPort),
     }
     fs.mkdirSync(env.HOME, { recursive: true })
-    execFileSync("bash", ["install.sh", "--local", toPosix(path.join(tmp, "src"))], { env, cwd: REPO_ROOT })
+    execFileSync(BASH, ["install.sh", "--local", toPosix(path.join(tmp, "src"))], { env, cwd: REPO_ROOT })
     return env
   }
 
@@ -3400,7 +3445,7 @@ describe("install.sh config preservation", () => {
     const env = runInstall(tmp, 8899)
     fs.writeFileSync(path.join(env.ZEN_PROXY_DIR, "zen-proxy.json"), JSON.stringify({ user: true, port: 7777 }))
     // second run = reinstall over an existing install
-    execFileSync("bash", ["install.sh", "--local", toPosix(path.join(tmp, "src"))], { env, cwd: REPO_ROOT })
+    execFileSync(BASH, ["install.sh", "--local", toPosix(path.join(tmp, "src"))], { env, cwd: REPO_ROOT })
     const cfg = JSON.parse(fs.readFileSync(path.join(env.ZEN_PROXY_DIR, "zen-proxy.json"), "utf8"))
     assert.deepEqual(cfg, { user: true, port: 7777 }, "user config must survive reinstall")
   })
@@ -3412,7 +3457,7 @@ describe("install.sh config preservation", () => {
     fs.writeFileSync(path.join(src, "zen-proxy.mjs"), "console.log('zen-proxy')\n")
     const env = { ...process.env, HOME: toPosix(path.join(tmp, "home")), ZEN_PROXY_DIR: "/" }
     fs.mkdirSync(env.HOME, { recursive: true })
-    assert.throws(() => execFileSync("bash", ["install.sh", "--local", toPosix(src)], { env, cwd: REPO_ROOT }), /Refusing/)
+    assert.throws(() => execFileSync(BASH, ["install.sh", "--local", toPosix(src)], { env, cwd: REPO_ROOT }), /Refusing/)
   })
 })
 

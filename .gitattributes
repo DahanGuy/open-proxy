@@ -1,0 +1,30 @@
+* text=auto
+
+# Shell scripts must stay LF even on Windows checkouts (bash rejects CRLF).
+*.sh text eol=lf
+bin/claude-zen text eol=lf
+
+# Cross-platform source and docs.
+*.mjs text eol=lf
+*.js text eol=lf
+*.ts text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.example text eol=lf
+
+# Windows-specific scripts.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.mp4 binary
+*.ico binary
