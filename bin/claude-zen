@@ -119,7 +119,8 @@ if ! healthy; then
 fi
 
 # ---- 4. Build settings that list every free model -------------------------
-SETTINGS="$(mktemp "${TMPDIR:-/tmp}/zen-claude-settings.XXXXXX.json")"
+# BSD mktemp (macOS) only substitutes trailing Xs, so the suffix goes before them.
+SETTINGS="$(mktemp "${TMPDIR:-/tmp}/zen-claude-settings.json.XXXXXX")"
 if ! COUNT="$(node "$HERE/make-settings.mjs" "$PORT" "$SETTINGS" 2>/dev/null)" || [ "${COUNT:-0}" -eq 0 ]; then
   die "zen-claude: could not determine the free model list."
 fi

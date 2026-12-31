@@ -801,6 +801,7 @@ async function upstreamFetch(url, init = {}) {
       pool,
       maxRetries: config.maxRetries,
       headersTimeoutMs: init?.headersTimeoutMs ?? init?.timeoutMs ?? config.timeoutMs,
+      model: init?.model,
     }
     return mod.upstreamFetch(url, init, options)
   }
@@ -1684,6 +1685,10 @@ function recordReq(req, model, ms, status, at = Date.now()) {
 // so a dead hardcoded default never stalls requests.
 function effectiveDefault() {
   if (config.defaultModel) return config.defaultModel
+  // Prefer a model the last sync actually served; a rate-limited one is only a
+  // better guess than one that never answered at all.
+  const working = new Set(syncState.working ?? [])
+  for (const m of config.fallbackModels) if (working.has(m)) return m
   const synced = new Set([...(syncState.working ?? []), ...(syncState.rateLimited ?? [])])
   for (const m of config.fallbackModels) if (synced.has(m)) return m
   return config.fallbackModels[0] ?? ""
@@ -2045,6 +2050,7 @@ async function handleMessages(req, res) {
           headers: zenHeaders(req, auth),
           body: JSON.stringify(payload),
           signal: isStream ? wall.signal : AbortSignal.timeout(config.timeoutMs),
+          model,
         })
         if (wall) wall.release()
       } catch (err) {
@@ -2299,6 +2305,7 @@ async function handleChat(req, res, responsesRoute = false) {
           headers: zenHeaders(req, auth),
           body: JSON.stringify(payload),
           signal: isStream ? wall.signal : AbortSignal.timeout(config.timeoutMs),
+          model,
         })
         if (wall) wall.release()
       } catch (err) {
@@ -3294,6 +3301,7 @@ async function probeModel(id, auth) {
     headers,
     body: JSON.stringify(agentProbePayload(id, format)),
     signal: AbortSignal.timeout(Math.min(config.timeoutMs, 30_000)),
+    model: id,
   })
   // A live model answers the streamed probe with SSE, and sync only needs the
   // status. Hang up instead of waiting for the model to finish its "ping".

@@ -43,6 +43,7 @@ opencode's free `-free` models (`big-pickle`, `glm-*-free`, `deepseek-*-free`, �
     - **v2 client parity** — runs under Bun (Node fallback only for BYOK keys), sends the v2 UA `opencode/latest/<version>/cli` (auto-updated from the locally installed OpenCode, falling back to `@opencode/cli`), the CLI's identity headers, mints real-format session ids paired with a matching project hash, prepends the captured harness preamble to the system prompt, attaches OpenCode's full v2 tool manifest ahead of your tools, and filters every reply down to the calls the caller can run — renamed back where the caller has a counterpart (`read`→`Read`), dropped where it does not, invented tool names included
     - **BYOK** — ride anonymous `public` or bring your own Zen key (stable + no shared-pool throttling)
     - **Smart fallback** — tries models in order on `429`/`5xx` and dead-model `4xx` (e.g. "Model is unavailable"), honors `retry-after`
+    - **Isolated WARP egress pool** — `N` independent `wireproxy` tunnels, one WireGuard profile each; pre-stream failover across workers, least-busy selection, per-`(worker, model)` 429 cooldowns, and optional per-worker identity rotation (`WARP_ROTATE_CMD`)
     - **Model aliases** — e.g. `gpt-4o → mimo-v2.5-free`, replies rewritten back
     - **Per-IP fairness** — real client IPs forwarded; local clients fall back to the machine's real IP
     - **Management dashboard** — glass… no, sticker-style UI at `/` for stats, model tests, config & logs
@@ -198,11 +199,25 @@ Config lives in **`zen-proxy.json`** (auto-created on first run, hot-reloaded wh
 | `timeoutMs` | `120000` | Upstream *silence* timeout, re-armed on every chunk so long replies are not cut |
 | `cacheMs` | `30000` | `/v1/models` cache TTL |
 
-Env vars: `HOST`, `PORT`, `ZEN_URL`, `ZEN_UA`, `INJECT_SESSION` (`0` to disable), `AUTO_UA` (`0` to disable), `UA_REFRESH_MS`, `ZEN_PROXY_CACHE_DIR`, `OPENCODE_BIN`, `PROBE_AUTH`, `RESPONSES_MODELS` (JSON), `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `DEFAULT_MODEL`, `FALLBACK_MODELS` (JSON), `MODEL_ALIASES` (JSON), `PROXY_KEY`, `ZEN_KEY`, `TRUST_FORWARDED=1`, `TIMEOUT_MS`, `CACHE_MS`, `ZEN_PROXY_CONFIG` (custom config path).
+Env vars: `HOST`, `PORT`, `ZEN_URL`, `ZEN_UA`, `INJECT_SESSION` (`0` to disable), `AUTO_UA` (`0` to disable), `UA_REFRESH_MS`, `ZEN_PROXY_CACHE_DIR`, `OPENCODE_BIN`, `PROBE_AUTH`, `RESPONSES_MODELS` (JSON), `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `DEFAULT_MODEL`, `FALLBACK_MODELS` (JSON), `MODEL_ALIASES` (JSON), `PROXY_KEY`, `ZEN_KEY`, `TRUST_FORWARDED=1`, `TIMEOUT_MS`, `CACHE_MS`, `ZEN_PROXY_CONFIG` (custom config path), `WARP_PROXIES`, `WARP_POOL_DIR`, `IPV6_SUBNET`, `MAX_RETRIES`, `WARP_COOLDOWN_429_MS`, `WARP_COOLDOWN_403_MS`, `WARP_ROTATE_CMD`, `WARP_ROTATE_BEAT_MS`.
 
 ### bring your own key
 
-Anonymous `public` access rides opencode's shared free pool (per-IP quota, sometimes saturated). For stable, reliable use set `defaultZenKey` to your own free Zen key — or send it per request as `x-zen-key` / a non-`public` bearer token.
+Anonymous `public` access rides opencode's shared free pool (per exit-IP, per-model quota, sometimes saturated). For stable, reliable use set `defaultZenKey` to your own free Zen key — or send it per request as `x-zen-key` / a non-`public` bearer token.
+
+### isolated WARP egress pool
+
+An alternative to the direct path: run `N` independent userspace `wireproxy` tunnels, each with its own WireGuard profile, so every request leaves through a different exit IP and a `429` can be retried on another exit before any response headers are written. Generate the pool with:
+
+```bash
+bun scripts/setup-warp-pool.ts --count 5 --port-start 40001   # add --start to spawn wireproxy too
+export WARP_PROXIES=http://127.0.0.1:40001,http://127.0.0.1:40002,http://127.0.0.1:40003,http://127.0.0.1:40004,http://127.0.0.1:40005
+```
+
+- **Per-`(worker, model)` cooldown**: the free tier's quota is per exit IP and per model; a `429` cools only that bucket on that worker (honoring upstream `retry-after`, capped at 6 h; default `90_000` ms), so other models on the same exit stay available.
+- **Pre-stream failover**: `403`/`429` and network/tunnel/header timeouts are handled before response headers are sent; another worker is tried up to `MAX_RETRIES` (default `3`), and only then does the client see the final error. Active SSE streams on other workers are never interrupted.
+- **Rotation on 429**: set `WARP_ROTATE_CMD=./scripts/rotate-worker.sh` (or an absolute path). After a worker hits `429` and reaches `activeStreams === 0`, the script registers a fresh WARP device, rewrites that worker's `wireproxy` TOML on the same port (mode `0600`), restarts only that `wireproxy`, and clears the worker's spent cooldowns. Registrations are serialized across workers with a lock file and `WARP_ROTATE_BEAT_MS` (default `1500` ms) so a burst of 429s does not hit Cloudflare's registration rate limit (`Error 1015`). When `WARP_PROXIES` is set, each URL is matched back to its generated TOML so `WIREPROXY_CONFIG` is populated.
+- **Diagnostics**: `GET /health/egress` returns per-worker status, active streams, cooldown, `coolingModels`, and probed exit IPv4/IPv6 (`?refresh=1` re-probes). Without a pool, open-proxy falls back to direct `fetch()`.
 
 ---
 
@@ -277,7 +292,7 @@ plus response headers `x-zen-served-by` and `x-zen-fallback: true`.
 
 ## caveats
 
-- This rides opencode's **anonymous free tier**: per-IP request/daily quotas and a shared pool that's sometimes saturated. Don't rotate/abuse IPs or run heavy workloads anonymously.
+- This rides opencode's **anonymous free tier**: per-(exit IP, model) request/daily quotas and a shared pool that's sometimes saturated. The WARP egress pool exists to route around spent exits; heavy workloads still belong on BYOK.
 - opencode keeps **tightening the anonymous free tier** — most `-free` models now answer `403 FreeTierError: "OpenCode's free tier can only be used from within OpenCode"`, and that hits the real opencode client too. The proxy detects it and rolls to the next working model, so requests keep succeeding, but the pool is much smaller than it used to be. A Zen API key (BYOK) is the reliable path.
 - The `-free` models are "as-is" free tiers — expect rate limits and occasional provider errors.
 - For anything serious, **BYOK**.

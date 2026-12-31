@@ -37,6 +37,8 @@ export interface EgressWorker {
   lastSelectedAt: number
   pendingRotation: boolean
   rotating: boolean
+  /** Per-model 429 cooldowns: a spent free-tier bucket is per (exit IP, model). */
+  modelCooldowns: Map<string, number>
   configPath?: string
   bindAddress?: string
   ipv6?: string
@@ -67,6 +69,7 @@ export interface EgressWorkerStatus {
   lastSuccessAt: number
   pendingRotation: boolean
   rotating: boolean
+  coolingModels: string[]
   exitIpv4: string | null
   exitIpv6: string | null
   exitLocation?: string
@@ -359,20 +362,31 @@ export function resolveEgressEntries(
   options: Pick<EgressPoolOptions, "proxies" | "configDir" | "env"> = {},
 ): EgressProxyEntry[] {
   const env = options.env ?? process.env
-  if (options.proxies !== undefined) return normalizeEntries(options.proxies)
-  const fromEnv =
-    env.WARP_PROXIES ??
-    env.OPEN_PROXY_WARP_PROXIES ??
-    env.WARP_PROXY_URLS ??
-    env.EGRESS_PROXIES
-  if (fromEnv && String(fromEnv).trim()) return normalizeEntries(String(fromEnv))
   const configDir =
     options.configDir ??
     env.WIREPROXY_CONFIG_DIR ??
     env.OPEN_PROXY_WIREPROXY_DIR ??
     env.WARP_POOL_DIR ??
     path.join(process.cwd(), "warp-pool")
+  // Explicit URLs carry no config file, but per-worker rotation needs one. Match
+  // each URL against the generated TOMLs so `WARP_PROXIES=…` keeps rotation
+  // working instead of handing WARP_ROTATE_CMD an empty WIREPROXY_CONFIG.
   const discovered = discoverWireproxyConfigs(configDir)
+  const attachConfigPaths = (entries: EgressProxyEntry[]): EgressProxyEntry[] => {
+    if (entries.every((e) => e.configPath)) return entries
+    const byUrl = new Map(discovered.map((e) => [e.url, e]))
+    return entries.map((e) => {
+      const match = byUrl.get(e.url)
+      return match ? { ...match, ...e, configPath: e.configPath ?? match.configPath } : e
+    })
+  }
+  if (options.proxies !== undefined) return attachConfigPaths(normalizeEntries(options.proxies))
+  const fromEnv =
+    env.WARP_PROXIES ??
+    env.OPEN_PROXY_WARP_PROXIES ??
+    env.WARP_PROXY_URLS ??
+    env.EGRESS_PROXIES
+  if (fromEnv && String(fromEnv).trim()) return attachConfigPaths(normalizeEntries(String(fromEnv)))
   if (discovered.length) return discovered
   // No generated TOMLs on disk yet: synthesize the default sequential
   // wireproxy endpoints when a pool size was requested via env.
@@ -467,6 +481,7 @@ export class EgressPool {
         lastSelectedAt: 0,
         pendingRotation: false,
         rotating: false,
+        modelCooldowns: new Map(),
         configPath: entry.configPath,
         bindAddress: entry.bindAddress,
         ipv6: entry.ipv6,
@@ -538,13 +553,18 @@ export class EgressPool {
    */
   acquireWorker(
     exclude?: Set<string> | Array<string> | string | { exclude?: Set<string> | Array<string> | string },
+    model?: string,
   ): EgressWorker | null {
     if (!this.workers.length) return null
     const now = this.now()
     const excluded = this.normalizeExclude(exclude)
     const isExcluded = (w: EgressWorker) =>
       excluded.has(w.id) || excluded.has(w.proxyUrl) || excluded.has(w.url)
-    const available = this.workers.filter((w) => now >= w.cooldownUntil)
+    // A 429 on the free tier is scoped to one (exit IP, model) bucket, so a
+    // worker cooling down for model X is still healthy for every other model.
+    const available = this.workers.filter(
+      (w) => now >= Math.max(w.cooldownUntil, model ? (w.modelCooldowns.get(model) ?? 0) : 0),
+    )
     if (available.length) {
       const fresh = available.filter((w) => !isExcluded(w))
       const pool = fresh.length ? fresh : available
@@ -556,9 +576,10 @@ export class EgressPool {
     // so a retry can land on the next-closest worker instead of the same one.
     const notExcluded = this.workers.filter((w) => !isExcluded(w))
     const pool = notExcluded.length ? notExcluded : this.workers
+    const coolUntil = (w: EgressWorker) => Math.max(w.cooldownUntil, model ? (w.modelCooldowns.get(model) ?? 0) : 0)
     let soonest = pool[0]
     for (let i = 1; i < pool.length; i++) {
-      if (pool[i].cooldownUntil < soonest.cooldownUntil) soonest = pool[i]
+      if (coolUntil(pool[i]) < coolUntil(soonest)) soonest = pool[i]
     }
     if (soonest) soonest.lastSelectedAt = now
     return soonest
@@ -600,11 +621,12 @@ export class EgressPool {
     return worker ? this.beginStream(worker) : null
   }
 
-  reportSuccess(workerOrId: EgressWorker | string): EgressWorker | null {
+  reportSuccess(workerOrId: EgressWorker | string, model?: string): EgressWorker | null {
     const worker = this.getWorker(workerOrId)
     if (!worker) return null
     worker.consecutiveFailures = 0
     worker.cooldownUntil = 0
+    if (model) worker.modelCooldowns.delete(model)
     worker.lastSuccessAt = this.now()
     this.last403WorkerId = null
     this.lastFailureCode = 0
@@ -623,7 +645,13 @@ export class EgressPool {
     let p: Promise<void>
     try {
       p = Promise.resolve(rotate(worker))
-        .then(() => undefined)
+        .then(() => {
+          // A rotation installs a fresh WARP identity, so the previous exit's
+          // quota cooldowns no longer apply to this worker.
+          worker.cooldownUntil = 0
+          worker.consecutiveFailures = 0
+          worker.modelCooldowns.clear()
+        })
         .catch((err) => {
           this.log(`egress: worker rotation failed for ${worker.id}: ${err?.message ?? err}`)
         })
@@ -678,6 +706,7 @@ export class EgressPool {
   reportFailure(
     workerOrId: EgressWorker | string,
     status: number | string | { status?: number | string; error?: string } = 0,
+    options: { model?: string; retryAfterMs?: number } = {},
   ): EgressWorker | null {
     const worker = this.getWorker(workerOrId)
     if (!worker) return null
@@ -697,7 +726,18 @@ export class EgressPool {
     worker.lastFailureAt = now
 
     if (code === 429) {
-      worker.cooldownUntil = Math.max(worker.cooldownUntil, now + this.cooldown429Ms)
+      const model = options.model
+      if (model) {
+        // Scoped to this (worker, model) bucket: another model on the same
+        // exit is a different bucket and must not be cooled by this one.
+        const window = options.retryAfterMs && options.retryAfterMs > 0
+          ? Math.min(options.retryAfterMs, 6 * 3600_000)
+          : this.cooldown429Ms
+        const until = now + window
+        if (until > (worker.modelCooldowns.get(model) ?? 0)) worker.modelCooldowns.set(model, until)
+      } else {
+        worker.cooldownUntil = Math.max(worker.cooldownUntil, now + this.cooldown429Ms)
+      }
       this.last403WorkerId = null
       this.lastFailureCode = 429
       if (this.rotateWorker) {
@@ -750,6 +790,7 @@ export class EgressPool {
         lastSuccessAt: w.lastSuccessAt,
         pendingRotation: w.pendingRotation,
         rotating: w.rotating,
+        coolingModels: [...w.modelCooldowns.entries()].filter(([, until]) => until > now).map(([m]) => m),
         exitIpv4: w.exitIpv4 ?? null,
         exitIpv6: w.exitIpv6 ?? null,
         exitLocation: w.exitLocation,

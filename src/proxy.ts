@@ -30,6 +30,8 @@ export interface UpstreamFetchOptions {
   headersTimeoutMs?: number
   timeoutMs?: number
   fetchImpl?: typeof fetch
+  /** Model being requested; a 429 is scoped to this (exit IP, model) bucket. */
+  model?: string
   /** Optional hooks, mostly useful for tests/diagnostics. */
   onAttempt?: (info: {
     attempt: number
@@ -46,6 +48,8 @@ export interface UpstreamFetchInit extends RequestInit {
   headersTimeoutMs?: number
   timeoutMs?: number
   fetchImpl?: typeof fetch
+  /** Model being requested; a 429 is scoped to this (exit IP, model) bucket. */
+  model?: string
 }
 
 let defaultPool: EgressPool | null = null
@@ -112,6 +116,16 @@ async function readResponseBodyBuffer(res: Response): Promise<ArrayBuffer | null
   } catch {
     return null
   }
+}
+
+/** Upstream's `retry-after` for a 429, in milliseconds (0 when absent). */
+function retryAfterMsOf(res: Response): number {
+  const raw = res.headers.get("retry-after")
+  if (!raw) return 0
+  const n = Number(raw)
+  if (Number.isFinite(n)) return Math.max(0, n * 1000)
+  const at = Date.parse(raw)
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : 0
 }
 
 function responseFromBuffer(res: Response, body: ArrayBuffer | null): Response {
@@ -243,6 +257,7 @@ export async function upstreamFetch(
     headersTimeoutMs: _headersTimeoutMs,
     timeoutMs: _timeoutMs,
     fetchImpl: _fetchImpl,
+    model: _model,
     ...baseInit
   } = init
   void _pool
@@ -250,6 +265,7 @@ export async function upstreamFetch(
   void _headersTimeoutMs
   void _timeoutMs
   void _fetchImpl
+  void _model
 
   // Without a configured pool this is a plain fetch: existing BYOK / local
   // mock setups must behave exactly as they did before WARP was added.
@@ -257,6 +273,7 @@ export async function upstreamFetch(
     return fetchImpl(url, baseInit)
   }
 
+  const model = options.model ?? init.model
   const tried = new Set<string>()
   let lastError: unknown = null
   let lastRetryableResponse: Response | null = null
@@ -270,7 +287,7 @@ export async function upstreamFetch(
       throw abortReason(originalSignal)
     }
 
-    const worker = pool.acquireWorker(tried)
+    const worker = pool.acquireWorker(tried, model)
     if (!worker) {
       throw lastError ?? new Error("no egress workers configured")
     }
@@ -357,7 +374,7 @@ export async function upstreamFetch(
       if (attempt >= maxAttempts) {
         const body = await readResponseBodyBuffer(res)
         cleanupAttempt()
-        pool.reportFailure(worker, status)
+        pool.reportFailure(worker, status, { model, retryAfterMs: retryAfterMsOf(res) })
         lastRetryableResponse = responseFromBuffer(res, body)
         await pool.waitForCapture?.()
         return lastRetryableResponse
@@ -366,7 +383,7 @@ export async function upstreamFetch(
       // trying the next worker. No response headers have been written yet.
       await discardResponseBody(res)
       cleanupAttempt()
-      pool.reportFailure(worker, status)
+      pool.reportFailure(worker, status, { model, retryAfterMs: retryAfterMsOf(res) })
       tried.add(worker.id)
       tried.add(worker.proxyUrl)
       // A 403 pair may kick off a background CLI signature capture. Await it
@@ -378,7 +395,7 @@ export async function upstreamFetch(
     // Valid, non-retryable response: release the retry loop's signal/timer
     // plumbing, mark the worker healthy, and stream the body through with
     // active-stream accounting.
-    pool.reportSuccess(worker)
+    pool.reportSuccess(worker, model)
     if (!res.body) {
       cleanupAttempt()
       return res
