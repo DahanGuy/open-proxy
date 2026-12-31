@@ -6,17 +6,6 @@
 <p align="center">Use OpenCode Zen's free models from any AI coding agent, through isolated WARP egress tunnels.</p>
 <p align="center"><sub>No account. No API key. OpenAI&nbsp;and&nbsp;Anthropic&nbsp;compatible. Bun-native TLS fingerprints. Runs on your machine.</sub></p>
 
-<p align="center">
-  <a href="https://discord.gg/fYcQvxcCW">
-    <img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?style=flat-square&labelColor=1a1612&logo=discord&logoColor=white" alt="Join the Discord server">
-  </a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square&labelColor=1a1612" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/bun-1.2%2B-8b8b8b?style=flat-square&labelColor=1a1612" alt="Bun 1.2+">
-  <img src="https://img.shields.io/badge/node-18%2B%20(BYOK)-8b8b8b?style=flat-square&labelColor=1a1612" alt="Node 18+">
-  <img src="https://img.shields.io/badge/dependencies-0-8b8b8b?style=flat-square&labelColor=1a1612" alt="Zero dependencies">
-  <img src="https://img.shields.io/badge/egress-isolated%20WARP-8b8b8b?style=flat-square&labelColor=1a1612" alt="Isolated WARP egress">
-</p>
-
 ---
 
 **open-proxy** is a fork of [zen-proxy](https://github.com/12errh/zen-proxy) by 12errh, extended with isolated per-worker WARP egress rotation and pre-stream retry failover. It keeps the MIT license and the original goal: let any coding agent (Claude Code, Codex, Cline, plain OpenAI/Anthropic SDKs) talk to OpenCode Zen's anonymous free models through one local endpoint.
