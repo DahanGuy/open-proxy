@@ -744,10 +744,23 @@ async function initEgressPool(force = false) {
     return null
   }
   try {
-    const [poolMod, proxyMod] = await Promise.all([
+    const [poolMod, proxyMod, supervisorMod] = await Promise.all([
       import(new URL("./src/egress-pool.ts", import.meta.url).href),
       import(new URL("./src/proxy.ts", import.meta.url).href),
+      import(new URL("./src/worker-supervisor.ts", import.meta.url).href),
     ])
+    const entries = poolMod.resolveEgressEntries({
+      ...(configured ? { proxies: configured } : {}),
+      configDir: poolDir,
+    })
+    // Cold start: spawn any configured worker whose listener is down. Rotation
+    // replaces a running worker in place, so this only covers first start /
+    // after a reboot, and never touches a worker that is already listening.
+    try {
+      await supervisorMod.ensureWireproxyWorkers(entries, { log: (message) => log(message) })
+    } catch (err) {
+      log(`egress: worker auto-start failed (${err?.message ?? err})`)
+    }
     const pool = new poolMod.EgressPool({
       ...(configured ? { proxies: configured } : {}),
       configDir: poolDir,

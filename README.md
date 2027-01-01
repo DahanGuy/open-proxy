@@ -69,15 +69,14 @@ The script uses `wgcf` when installed, otherwise registers each worker independe
 - `warp-pool/warp-worker-1.toml` … `warp-pool/warp-worker-N.toml`
 - `warp-pool/warp-pool.json` (manifest with the generated proxy URLs)
 
-Then export the pool and start `wireproxy` for each config:
+Then export the pool and start the proxy:
 
 ```bash
 export WARP_PROXIES=http://127.0.0.1:40001,http://127.0.0.1:40002,http://127.0.0.1:40003,http://127.0.0.1:40004,http://127.0.0.1:40005
-# optional: spawn one wireproxy per generated config
-bun scripts/setup-warp-pool.ts --count 5 --start
+bun run start
 ```
 
-Every worker can be run in its own terminal or service manager:
+On startup open-proxy checks every configured worker endpoint and **spawns any `wireproxy` that is not already listening** (`src/worker-supervisor.ts`), recording a `<config>.pid` file. Workers that are already up are left alone, so restarting the proxy never restarts healthy tunnels; 429 rotation replaces a worker in place. A worker only needs `WIREPROXY_BIN` or `wireproxy` on `PATH`. You can still spawn them yourself (`setup-warp-pool.ts --start`, or one process per config):
 
 ```bash
 wireproxy -c warp-pool/warp-worker-1.toml
