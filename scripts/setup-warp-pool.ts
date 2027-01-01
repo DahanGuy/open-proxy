@@ -488,6 +488,11 @@ export async function setupWarpPool(options: SetupOptions): Promise<{ files: str
           windowsHide: true,
         })
         child.unref()
+        // rotate-worker.ts reads this pidfile to stop/replace exactly this worker
+        // (the only reliable lookup on Windows, where `pgrep` does not exist).
+        try {
+          fs.writeFileSync(`${file}.pid`, String(child.pid))
+        } catch {}
         log(`started wireproxy ${bin} -c ${file} (pid ${child.pid})`)
       }
     }

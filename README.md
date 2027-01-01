@@ -105,12 +105,18 @@ The free tier's quota is per exit IP, so a spent exit only recovers with a fresh
 Enable it with (run from the repo root, or use an absolute path):
 
 ```bash
-export WARP_ROTATE_CMD=./scripts/rotate-worker.sh
+export WARP_ROTATE_CMD=./scripts/rotate-worker.sh   # Linux / macOS
+```
+
+On Windows use the `.cmd` shim:
+
+```powershell
+$env:WARP_ROTATE_CMD = ".\\scripts\\rotate-worker.cmd"
 ```
 
 open-proxy passes `WIREPROXY_CONFIG`, `WARP_WORKER_ID`, and `WARP_PROXY_URL` in the environment and runs the command asynchronously only when `activeStreams === 0`. When `WARP_PROXIES` is set, the worker URL is matched back to its generated TOML so `WIREPROXY_CONFIG` is populated. On success the worker's old exit cooldowns are cleared and it returns to the pool with fresh quota.
 
-Registrations are serialized across workers with a lock file (`warp-pool/rotate.lock`) and a shared beat (`WARP_ROTATE_BEAT_MS`, default `1500` ms), so a wave of `429`s rotates one worker at a time instead of bursting Cloudflare's registration API (`Error 1015`). Rotation needs `wireproxy` on `PATH` (or `WIREPROXY_BIN`) and `bun`; it uses `wgcf` when available and falls back to the registration API.
+Registrations are serialized across workers with a lock file (`warp-pool/rotate.lock`) and a shared beat (`WARP_ROTATE_BEAT_MS`, default `1500` ms), so a wave of `429`s rotates one worker at a time instead of bursting Cloudflare's registration API (`Error 1015`). Rotation needs `wireproxy` on `PATH` (or `WIREPROXY_BIN`) and `bun`; it uses `wgcf` when available and falls back to the registration API. Workers started by `setup-warp-pool.ts --start` and by the rotation script get a `<config>.pid` file, which is how the old process is found on Windows (where `pgrep` does not exist); on Unix a command-line match is still used for workers started before pidfiles existed.
 
 ## Configuration
 
@@ -126,7 +132,7 @@ Environment variables (see `.env.example`):
 | `MAX_RETRIES` | `3` | Total upstream attempts before returning the last error |
 | `WARP_COOLDOWN_429_MS` | `90000` | Per-worker, per-model cooldown after `429` when upstream gives no `retry-after` |
 | `WARP_COOLDOWN_403_MS` | `30000` | Per-worker cooldown after `403` |
-| `WARP_ROTATE_CMD` | unset | Per-worker async rotation command after `429`; use `./scripts/rotate-worker.sh` |
+| `WARP_ROTATE_CMD` | unset | Per-worker async rotation command after `429`; use `./scripts/rotate-worker.sh` (Linux/macOS) or `.\\scripts\\rotate-worker.cmd` (Windows) |
 | `WARP_ROTATE_BEAT_MS` | `1500` | Minimum gap between WARP registrations across workers |
 | `OPEN_PROXY_CONFIG` | `zen-proxy.json` | Config file path (legacy `ZEN_PROXY_CONFIG` still works) |
 | `ZEN_URL` | `https://opencode.ai/inference/openai/v1` | Upstream base URL |
@@ -177,7 +183,7 @@ Key source files:
 - `src/egress-pool.ts` — `EgressPool`, worker state, selection, cooldowns, rotation and `/health/egress` exit probes.
 - `src/proxy.ts` — `upstreamFetch` pre-stream retry loop, SSE passthrough with stream accounting, abort handling.
 - `scripts/setup-warp-pool.ts` — WARP profile + `wireproxy` config generator.
-- `scripts/rotate-worker.ts` / `.sh` — per-worker WARP identity rotation (`WARP_ROTATE_CMD`).
+- `scripts/rotate-worker.ts` / `.sh` / `.cmd` — per-worker WARP identity rotation (`WARP_ROTATE_CMD`).
 - `zen-proxy.mjs` — HTTP server, API translation, and integration of the egress pool.
 
 ## License
