@@ -237,6 +237,23 @@ describe("resolveModel", () => {
     assert.ok(candidates.length > 1, "fallback chain includes other models")
   })
 
+  // Client registries (omp's models.yml) store display casing while the upstream
+  // catalog is lowercase; a case miss used to resolve to defaultModel and
+  // silently serve a different model on every request.
+  test("matches a catalog model id case-insensitively", () => {
+    const id = zp.config.fallbackModels.find((m) => /[a-z]/.test(m)) ?? zp.config.fallbackModels[0]
+    const { requested, candidates } = zp.resolveModel(`Anthropic/${id.toUpperCase()}`)
+    assert.equal(candidates[0], id)
+    assert.equal(requested, id)
+  })
+
+  test("keeps exact-match casing for a model whose id is configured differently", () => {
+    const id = zp.config.fallbackModels[0]
+    const { requested, candidates } = zp.resolveModel(id)
+    assert.equal(candidates[0], id)
+    assert.equal(requested, id)
+  })
+
   test("maps an empty model to defaultModel", () => {
     const { requested } = zp.resolveModel("")
     assert.equal(requested, DEFAULT_MODEL)
@@ -2725,6 +2742,30 @@ console.log(loadConfig().upstream)`
 
   test("defaults to the served /inference/openai/v1 base", () => {
     assert.equal(loadWith(null), "https://opencode.ai/inference/openai/v1")
+  })
+
+  // A freshly seeded zen-proxy.json stores warpRotateCmd: "" (it is seeded from
+  // DEFAULT_CONFIG). That empty string used to win over WARP_ROTATE_CMD in the
+  // environment, so rotation silently never fired and every 429 only cooled.
+  test("an empty saved string does not mask a non-empty env default", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zen-proxy-merge-"))
+    const file = path.join(dir, "zen-proxy.json")
+    fs.writeFileSync(file, JSON.stringify({ warpRotateCmd: "", proxyKey: "" }))
+    const script = `import { loadConfig } from ${JSON.stringify(new URL("../zen-proxy.mjs", import.meta.url).href)}
+const c = loadConfig()
+console.log(JSON.stringify({ rotate: c.warpRotateCmd, key: c.proxyKey }))`
+    try {
+      const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+        encoding: "utf8",
+        env: { ...process.env, ZEN_PROXY_CONFIG: file, WARP_ROTATE_CMD: "./scripts/rotate-worker.sh", PROXY_KEY: "" },
+      })
+        .trim()
+        .split("\n")
+        .pop()
+      assert.deepEqual(JSON.parse(out), { rotate: "./scripts/rotate-worker.sh", key: "" })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("a legacy /zen/v1 config is migrated to /inference/openai/v1", () => {

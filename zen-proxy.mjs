@@ -526,6 +526,14 @@ function loadConfig() {
     const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"))
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("config file must hold a JSON object")
     const merged = { ...DEFAULT_CONFIG, ...raw }
+    // An empty string saved in zen-proxy.json means "unset" for any field whose
+    // env-supplied default is non-empty. The first run seeds the file from
+    // DEFAULT_CONFIG, so the empty value written on disk (e.g. warpRotateCmd:
+    // "") used to mask a later WARP_ROTATE_CMD in the environment forever —
+    // 429s then only cooled and no worker ever rotated.
+    for (const [key, value] of Object.entries(DEFAULT_CONFIG)) {
+      if (merged[key] === "" && typeof value === "string" && value !== "") merged[key] = value
+    }
     // Older builds wrote a frozen UA into zen-proxy.json. When the saved UA is
     // opencode-shaped (or absent) the locally installed CLI's version is the
     // freshest truth available synchronously; the periodic auto-UA refresh then
@@ -1717,13 +1725,25 @@ function resolveModel(requested) {
   // provider prefix is discarded for nothing.
   const bare = full.includes("/") ? full.split("/").pop() : full
   const allowed = ALLOWED()
-  const resolves = (id) => !!id && (!!config.modelAliases[id] || allowed.has(id))
+  // Model ids are matched case-insensitively: the upstream catalog uses
+  // lowercase ids (`deepseek-v4.1-flash-free`) while client registries (e.g.
+  // omp's models.yml) often store a display casing. An exact match still wins,
+  // so an explicitly configured casing is never rewritten.
+  const canonical = new Map()
+  for (const id of [...allowed, ...Object.keys(config.modelAliases)]) {
+    if (!canonical.has(id.toLowerCase())) canonical.set(id.toLowerCase(), id)
+  }
+  const norm = (id) => (resolvesExact(id) ? id : (canonical.get(String(id).toLowerCase()) ?? id))
+  function resolvesExact(id) {
+    return !!id && (!!config.modelAliases[id] || allowed.has(id))
+  }
+  const resolves = (id) => resolvesExact(id) || !!canonical.has(String(id ?? "").toLowerCase())
   // `requested` is the name the caller used (so replies echo it back), `target`
   // is what it maps to: an alias target, a catalog id, or the default.
-  const name = resolves(full) ? full : bare
+  const name = resolves(full) ? norm(full) : resolves(bare) ? norm(bare) : ""
   const target = (name && config.modelAliases[name]) || (name && allowed.has(name) ? name : "") || dflt
   const rest = config.fallbackModels.filter((m) => m !== target)
-  return { requested: (name && resolves(name) ? name : "") || bare || dflt, candidates: [target, ...rest] }
+  return { requested: name || bare || dflt, candidates: [target, ...rest] }
 }
 
 function clientIp(req) {
